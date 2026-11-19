@@ -126,13 +126,6 @@ export const create = async (req: Request, res: Response) => {
     if (rucLimpio && !/^\d{13}$/.test(rucLimpio)) {
       return res.status(400).json({ error: 'El RUC debe tener 13 dígitos' });
     }
-    if (rucLimpio) {
-      const yaExiste = await prisma.empresas.findFirst({ where: { ruc: rucLimpio } });
-      if (yaExiste) {
-        return res.status(409).json({ error: 'Ya existe una empresa registrada con ese RUC' });
-      }
-    }
-
     const data: any = {
       nombre,
       categoria_id: Number(categoria_id),
@@ -209,12 +202,6 @@ export const update = async (req: Request, res: Response) => {
       const rucLimpio = req.body.ruc === null || req.body.ruc === '' ? '' : String(req.body.ruc).replace(/\D/g, '');
       if (rucLimpio && !/^\d{13}$/.test(rucLimpio)) {
         return res.status(400).json({ error: 'El RUC debe tener 13 dígitos' });
-      }
-      if (rucLimpio && rucLimpio !== empresa.ruc) {
-        const yaExiste = await prisma.empresas.findFirst({ where: { ruc: rucLimpio } });
-        if (yaExiste) {
-          return res.status(409).json({ error: 'Ya existe una empresa registrada con ese RUC' });
-        }
       }
       data.ruc = rucLimpio || null;
     }

@@ -200,7 +200,7 @@ model empresas {
   id                 Int                 @id @default(autoincrement())
   categoria_id       Int
   nombre             String              @db.VarChar(200)
-  ruc                String?             @unique @db.VarChar(13)
+  ruc                String?             @db.VarChar(13)
   descripcion        String?
   logo               String?             @db.VarChar(500)
   email              String?             @db.VarChar(150)
@@ -699,6 +699,7 @@ model sucursales {
   precio_adultos          Decimal?                  @db.Decimal(10, 2)
   aforo_maximo            Int?
   gratuito                Boolean?                  @default(false)
+  requiere_reserva        Boolean?                  @default(true)
   activo                  Boolean?                  @default(true)
   fecha_creacion          DateTime?                 @default(now()) @db.Timestamp(6)
   cupones                 cupones[]

@@ -74,7 +74,10 @@ export const listByEmpresa = async (req: Request, res: Response) => {
     const sucursales = await prisma.sucursales.findMany({
       where: { empresa_id: empresaId, activo: true },
       orderBy: { fecha_creacion: 'desc' },
-      include: { ciudades: true }
+      include: {
+        ciudades: true,
+        sucursal_imagenes: { orderBy: { orden: 'asc' } }
+      }
     });
     const reservasHabilitadas = await empresaTieneReservas(empresaId);
     const sucursalesConReservas = sucursales.map(s => ({ ...s, reservas_habilitadas: reservasHabilitadas }));
@@ -191,7 +194,7 @@ export const create = async (req: Request, res: Response) => {
       }
     }
 
-    const { ciudad_id, nombre, descripcion, direccion, telefono, whatsapp, facebook, instagram, tiktok, sitio_web, imagen_principal, latitud, longitud, horario, precio_ninos, precio_adultos, aforo_maximo, gratuito } = req.body;
+    const { ciudad_id, nombre, descripcion, direccion, telefono, whatsapp, facebook, instagram, tiktok, sitio_web, imagen_principal, latitud, longitud, horario, precio_ninos, precio_adultos, aforo_maximo, gratuito, requiere_reserva } = req.body;
     if (!ciudad_id || !nombre || !direccion) {
       return res.status(400).json({ error: 'ciudad_id, nombre y direccion son requeridos' });
     }
@@ -216,7 +219,13 @@ export const create = async (req: Request, res: Response) => {
         precio_ninos: precio_ninos !== undefined && precio_ninos !== '' ? Number(precio_ninos) : undefined,
         precio_adultos: precio_adultos !== undefined && precio_adultos !== '' ? Number(precio_adultos) : undefined,
         aforo_maximo: aforo_maximo !== undefined && aforo_maximo !== '' ? Number(aforo_maximo) : undefined,
-        gratuito: gratuito !== undefined ? Boolean(gratuito) : undefined
+        gratuito: gratuito !== undefined ? Boolean(gratuito) : undefined,
+        requiere_reserva:
+          requiere_reserva !== undefined
+            ? Boolean(requiere_reserva)
+            : gratuito === true
+              ? false
+              : undefined
       }
     });
     res.status(201).json(sucursal);
@@ -248,7 +257,10 @@ export const update = async (req: Request, res: Response) => {
     if (req.body.precio_ninos !== undefined) data.precio_ninos = req.body.precio_ninos === '' ? null : Number(req.body.precio_ninos);
     if (req.body.precio_adultos !== undefined) data.precio_adultos = req.body.precio_adultos === '' ? null : Number(req.body.precio_adultos);
     if (req.body.aforo_maximo !== undefined) data.aforo_maximo = req.body.aforo_maximo === '' ? null : Number(req.body.aforo_maximo);
-    if (req.body.gratuito !== undefined) data.gratuito = Boolean(req.body.gratuito);
+    const gratuito = req.body.gratuito !== undefined ? Boolean(req.body.gratuito) : undefined;
+    if (gratuito !== undefined) data.gratuito = gratuito;
+    if (req.body.requiere_reserva !== undefined) data.requiere_reserva = Boolean(req.body.requiere_reserva);
+    else if (gratuito === true) data.requiere_reserva = false;
 
     const updated = await prisma.sucursales.update({ where: { id: sucursal.id }, data });
     res.json(updated);

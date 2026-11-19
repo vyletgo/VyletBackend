@@ -52,6 +52,10 @@ export const crearReservaVisita = async (req: Request, res: Response) => {
     const sucursal = await prisma.sucursales.findFirst({ where: { id: sucursalId, activo: true } });
     if (!sucursal) return res.status(404).json({ error: 'Sucursal no encontrada' });
 
+    if (sucursal.requiere_reserva === false) {
+      return res.status(409).json({ error: 'Este lugar no cuenta con reserva: es de libre acceso.' });
+    }
+
     if (!(await permiteReservas(sucursal.empresa_id))) {
       return res.status(403).json({ error: 'Las reservas solo estan disponibles en el plan Premium o superior. Actualiza tu plan.' });
     }
