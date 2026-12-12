@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { prisma } from '../services/prisma.js';
 import { canGestionarSucursal, isStaff } from '../middlewares/auth.js';
-import { permiteCupones } from '../services/planes.service.js';
+import { permiteCupones, permisosPlanPorEmpresa } from '../services/planes.service.js';
 import { estadoAbierto } from '../services/horario.service.js';
 
 const parseFecha = (v: unknown): Date | undefined => (v === undefined || v === null || v === '' ? undefined : new Date(String(v)));
@@ -33,10 +33,20 @@ const verificarSucursal = async (req: Request, res: Response) => {
   return sucursal;
 };
 
+const bloquearSinPlan = async (req: Request, res: Response, sucursal: { empresa_id: number }) => {
+  if (isStaff(req)) return false;
+  if (await permiteCupones(sucursal.empresa_id)) return false;
+  res.status(403).json({ error: 'Los cupones no están incluidos en el plan actual de esta empresa.' });
+  return true;
+};
+
 // GET /api/sucursales/:id/cupones  (público: activos y vigentes)
 export const listPublic = async (req: Request, res: Response) => {
   try {
     const id = Number(req.params.id);
+    const sucursal = await prisma.sucursales.findUnique({ where: { id }, select: { empresa_id: true } });
+    if (!sucursal) return res.status(404).json({ error: 'Sucursal no encontrada' });
+    if (!(await permiteCupones(sucursal.empresa_id))) return res.json([]);
     const cupones = await prisma.cupones.findMany({
       where: { sucursal_id: id, activo: true },
       orderBy: { fecha_creacion: 'desc' }
@@ -61,6 +71,7 @@ export const adminList = async (req: Request, res: Response) => {
   try {
     const sucursal = await verificarSucursal(req, res);
     if (!sucursal) return;
+    if (await bloquearSinPlan(req, res, sucursal)) return;
     const cupones = await prisma.cupones.findMany({
       where: { sucursal_id: sucursal.id },
       orderBy: { fecha_creacion: 'desc' }
@@ -112,6 +123,7 @@ export const adminUpdate = async (req: Request, res: Response) => {
   try {
     const sucursal = await verificarSucursal(req, res);
     if (!sucursal) return;
+    if (await bloquearSinPlan(req, res, sucursal)) return;
     const cuponId = Number(req.params.cuponId);
     const cupon = await prisma.cupones.findFirst({ where: { id: cuponId, sucursal_id: sucursal.id } });
     if (!cupon) return res.status(404).json({ error: 'Cupón no encontrado' });
@@ -128,6 +140,7 @@ export const adminRemove = async (req: Request, res: Response) => {
   try {
     const sucursal = await verificarSucursal(req, res);
     if (!sucursal) return;
+    if (await bloquearSinPlan(req, res, sucursal)) return;
     const cuponId = Number(req.params.cuponId);
     const cupon = await prisma.cupones.findFirst({ where: { id: cuponId, sucursal_id: sucursal.id } });
     if (!cupon) return res.status(404).json({ error: 'Cupón no encontrado' });
@@ -144,6 +157,7 @@ export const adminCanjes = async (req: Request, res: Response) => {
   try {
     const sucursal = await verificarSucursal(req, res);
     if (!sucursal) return;
+    if (await bloquearSinPlan(req, res, sucursal)) return;
     const canjes = await prisma.cupones_usuario.findMany({
       where: { cupones: { sucursal_id: sucursal.id } },
       orderBy: { fecha_uso: 'desc' },
@@ -167,8 +181,14 @@ export const canjear = async (req: Request, res: Response) => {
     if (!cupon || !cupon.activo) return res.status(404).json({ error: 'Cupón no encontrado' });
 
     if (cupon.sucursal_id) {
-      const sucursalCupon = await prisma.sucursales.findUnique({ where: { id: cupon.sucursal_id }, select: { horario: true, activo: true } });
+      const sucursalCupon = await prisma.sucursales.findUnique({
+        where: { id: cupon.sucursal_id },
+        select: { horario: true, activo: true, empresa_id: true }
+      });
       if (!sucursalCupon || !sucursalCupon.activo) return res.status(404).json({ error: 'Sucursal no encontrada' });
+      if (!(await permiteCupones(sucursalCupon.empresa_id))) {
+        return res.status(403).json({ error: 'Los cupones no están incluidos en el plan actual de esta empresa.' });
+      }
       if (estadoAbierto(sucursalCupon.horario) === 'cerrado') {
         return res.status(409).json({ error: 'Este negocio está cerrado en este momento. Podrás canjear cuando esté abierto.' });
       }
@@ -223,7 +243,29 @@ export const misCupones = async (req: Request, res: Response) => {
         }
       }
     });
-    res.json(cupones);
+
+    const sucursalIds = [...new Set(
+      cupones
+        .map((c) => c.cupones.sucursal_id)
+        .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+    )];
+    const sucursales = sucursalIds.length > 0
+      ? await prisma.sucursales.findMany({
+          where: { id: { in: sucursalIds } },
+          select: { id: true, empresa_id: true }
+        })
+      : [];
+    const permisos = await permisosPlanPorEmpresa(sucursales.map((s) => s.empresa_id));
+    const sucursalesPermitidas = new Set(
+      sucursales
+        .filter((s) => permisos.get(s.empresa_id)?.cupones)
+        .map((s) => s.id)
+    );
+
+    res.json(cupones.filter((c) => {
+      const sucursalId = c.cupones.sucursal_id;
+      return sucursalId == null || sucursalesPermitidas.has(sucursalId);
+    }));
   } catch (error) {
     console.error('Error listando mis cupones:', error);
     res.status(500).json({ error: 'Error al listar mis cupones' });

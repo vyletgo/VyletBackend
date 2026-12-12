@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { prisma } from '../services/prisma.js';
 import { generarQRToken, verificarQRToken, generarQRReserva as genQRReserva, verificarQRReserva as verQRReserva, TipoReserva } from '../services/qr.service.js';
 import { notificarUsuario } from '../services/socket.service.js';
+import { permiteCupones } from '../services/planes.service.js';
 // Verificar que el usuario (staff, dueño o empleado) tiene acceso a la sucursal
 export { verificarAccesoSucursal } from '../services/acceso.service.js';
 import { verificarAccesoSucursal } from '../services/acceso.service.js';
@@ -15,9 +16,12 @@ export const generarQR = async (req: Request, res: Response) => {
     // Verificar que el cupón existe y está activo
     const cupon = await prisma.cupones.findUnique({
       where: { id: cuponId },
-      include: { sucursales: { select: { nombre: true, activo: true } } }
+      include: { sucursales: { select: { nombre: true, activo: true, empresa_id: true } } }
     });
     if (!cupon) return res.status(404).json({ error: 'Cupón no encontrado' });
+    if (!cupon.sucursales || !(await permiteCupones(cupon.sucursales.empresa_id))) {
+      return res.status(403).json({ error: 'Los cupones no están incluidos en el plan actual de esta empresa.' });
+    }
     if (!cupon.activo) return res.status(400).json({ error: 'Cupón inactivo' });
 
     // Verificar fechas
@@ -96,7 +100,7 @@ export const verificarQR = async (req: Request, res: Response) => {
       where: { cupon_id: cid, usuario_id: uid },
       include: {
         cupones: {
-          include: { sucursales: { select: { id: true, nombre: true } } }
+          include: { sucursales: { select: { id: true, nombre: true, empresa_id: true } } }
         },
         usuarios: { select: { id: true, nombres: true, apellidos: true, correo: true, cedula: true } }
       }
@@ -104,6 +108,10 @@ export const verificarQR = async (req: Request, res: Response) => {
 
     if (!cuponUsuario) {
       return res.status(404).json({ error: 'Canje no encontrado' });
+    }
+
+    if (!cuponUsuario.cupones.sucursales || !(await permiteCupones(cuponUsuario.cupones.sucursales.empresa_id))) {
+      return res.status(403).json({ error: 'Los cupones no están incluidos en el plan actual de esta empresa.' });
     }
 
     if (cuponUsuario.estado === 'canjeado') {
@@ -162,10 +170,13 @@ export const confirmarCanje = async (req: Request, res: Response) => {
 
     const cuponUsuario = await prisma.cupones_usuario.findUnique({
       where: { id: canje_id },
-      include: { cupones: { include: { sucursales: { select: { id: true, nombre: true } } } } }
+      include: { cupones: { include: { sucursales: { select: { id: true, nombre: true, empresa_id: true } } } } }
     });
 
     if (!cuponUsuario) return res.status(404).json({ error: 'Canje no encontrado' });
+    if (!cuponUsuario.cupones.sucursales || !(await permiteCupones(cuponUsuario.cupones.sucursales.empresa_id))) {
+      return res.status(403).json({ error: 'Los cupones no están incluidos en el plan actual de esta empresa.' });
+    }
     if (cuponUsuario.estado === 'canjeado') {
       return res.status(400).json({ error: 'Ya fue canjeado' });
     }

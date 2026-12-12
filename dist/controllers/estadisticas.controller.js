@@ -37,21 +37,24 @@ export const misEstadisticas = async (req, res) => {
         if (empresaIds.length === 0) {
             return res.json({ premium: true, empresas: [], resumen: null, mensual: [], sucursales: [], negocios: [] });
         }
-        // Verificar plan activo
+        // Plan activo por empresa: cada empresa tiene su propio plan (staff ve todo)
         const subs = await prisma.suscripciones.findMany({
             where: {
                 empresa_id: { in: empresaIds },
                 estado: 'activa',
                 fecha_fin: { gte: new Date() }
             },
-            include: { planes: true }
+            select: { empresa_id: true }
         });
-        if (subs.length === 0 && !isStaff(req)) {
+        const empresasConPlan = new Set(subs.map((s) => s.empresa_id));
+        const empresaIdsVisibles = isStaff(req) ? empresaIds : empresaIds.filter((id) => empresasConPlan.has(id));
+        if (empresaIdsVisibles.length === 0) {
             return res.json({ premium: false, empresas: [] });
         }
+        const empresasVisibles = empresas.filter((e) => empresaIdsVisibles.includes(e.id));
         // Sucursales (filtradas por empresa si se especifica)
         const sucursales = await prisma.sucursales.findMany({
-            where: { empresa_id: { in: empresaIds }, activo: true },
+            where: { empresa_id: { in: empresaIdsVisibles }, activo: true },
             select: { id: true, nombre: true, empresa_id: true }
         });
         // Filtro por sucursal individual (validar pertenencia)
@@ -64,7 +67,7 @@ export const misEstadisticas = async (req, res) => {
         }
         const sucIds = sucursales.map((s) => s.id);
         if (sucIds.length === 0) {
-            return res.json({ premium: true, empresas, resumen: null, mensual: [], sucursales: [], negocios: [] });
+            return res.json({ premium: true, empresas: empresasVisibles, resumen: null, mensual: [], sucursales: [], negocios: [] });
         }
         // Resumen global en el rango seleccionado
         const whereVis = { sucursal_id: { in: sucIds }, fecha_visita: { gte: fechaInicio, lte: fechaFin } };
@@ -133,7 +136,7 @@ export const misEstadisticas = async (req, res) => {
             };
         }));
         // Stats por negocio (empresa)
-        const negocios = await Promise.all(empresas.filter((e) => empresaIds.includes(e.id)).map(async (emp) => {
+        const negocios = await Promise.all(empresasVisibles.map(async (emp) => {
             const sucEmp = sucursales.filter((s) => s.empresa_id === emp.id);
             const sucEmpIds = sucEmp.map((s) => s.id);
             if (sucEmpIds.length === 0) {
@@ -170,7 +173,7 @@ export const misEstadisticas = async (req, res) => {
         }));
         res.json({
             premium: true,
-            empresas,
+            empresas: empresasVisibles,
             rango: { inicio: fechaInicio.toISOString(), fin: fechaFin.toISOString() },
             resumen: {
                 totalVisitas, totalFavoritos, totalResenas,

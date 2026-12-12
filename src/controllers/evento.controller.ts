@@ -15,6 +15,16 @@ const includeEventoAdmin = {
 
 const MAX_IMAGENES_EVENTO = 5;
 
+const ventanaPublicacion = (): any => {
+  const ahora = new Date();
+  return {
+    AND: [
+      { OR: [{ banner_fecha_inicio: null }, { banner_fecha_inicio: { lte: ahora } }] },
+      { OR: [{ banner_fecha_fin: null }, { banner_fecha_fin: { gte: ahora } }] },
+    ],
+  };
+};
+
 const parseImagenes = (v: unknown): string[] | undefined => {
   if (!Array.isArray(v)) return undefined;
   return v
@@ -41,8 +51,8 @@ const buildData = (body: any) => {
   if (body.longitud !== undefined) data.longitud = body.longitud === '' || body.longitud === null ? null : parseDecimal(body.longitud);
   if (body.destacado !== undefined) data.destacado = parseBool(body.destacado);
   if (body.banner_principal !== undefined) data.banner_principal = parseBool(body.banner_principal);
-  if (body.banner_fecha_inicio !== undefined) data.banner_fecha_inicio = parseFecha(body.banner_fecha_inicio);
-  if (body.banner_fecha_fin !== undefined) data.banner_fecha_fin = parseFecha(body.banner_fecha_fin);
+  if (body.banner_fecha_inicio !== undefined) data.banner_fecha_inicio = body.banner_fecha_inicio === '' || body.banner_fecha_inicio === null ? null : parseFecha(body.banner_fecha_inicio);
+  if (body.banner_fecha_fin !== undefined) data.banner_fecha_fin = body.banner_fecha_fin === '' || body.banner_fecha_fin === null ? null : parseFecha(body.banner_fecha_fin);
   if (body.activo !== undefined) data.activo = parseBool(body.activo);
   return data;
 };
@@ -51,7 +61,7 @@ const buildData = (body: any) => {
 export const listPublic = async (req: Request, res: Response) => {
   try {
     const { ciudad_id, categoria_evento_id, q, destacado } = req.query;
-    const where: any = { activo: true };
+    const where: any = { activo: true, ...ventanaPublicacion() };
     if (ciudad_id) where.ciudad_id = Number(ciudad_id);
     if (categoria_evento_id) where.categoria_evento_id = Number(categoria_evento_id);
     if (q) where.nombre = { contains: String(q) };
@@ -72,16 +82,11 @@ export const listPublic = async (req: Request, res: Response) => {
 // GET /api/eventos/banner (público: eventos para el carousel principal)
 export const listBanner = async (req: Request, res: Response) => {
   try {
-    const ahora = new Date();
     const eventos = await prisma.eventos.findMany({
       where: {
         activo: true,
         banner_principal: true,
-        banner_fecha_inicio: { not: null, lte: ahora },
-        OR: [
-          { banner_fecha_fin: null },
-          { banner_fecha_fin: { gte: ahora } },
-        ],
+        ...ventanaPublicacion(),
       },
       orderBy: { banner_fecha_inicio: 'asc' },
       take: 5,
@@ -99,7 +104,7 @@ export const getById = async (req: Request, res: Response) => {
   try {
     const id = Number(req.params.id);
     const evento = await prisma.eventos.findFirst({
-      where: { id, activo: true },
+      where: { id, activo: true, ...ventanaPublicacion() },
       include: { ...includeEvento, evento_imagenes: true }
     });
     if (!evento) return res.status(404).json({ error: 'Evento no encontrado' });

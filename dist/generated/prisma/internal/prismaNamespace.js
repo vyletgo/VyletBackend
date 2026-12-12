@@ -36,12 +36,12 @@ export const Sql = runtime.Sql;
 export const Decimal = runtime.Decimal;
 export const getExtensionContext = runtime.Extensions.getExtensionContext;
 /**
- * Prisma Client JS version: 7.10.0
- * Query Engine version: 0edf323efd1d98336f3f0a68684b56f689b900d3
+ * Prisma Client JS version: 7.9.1
+ * Query Engine version: e922089b7d7502aff4249d5da3420f6fa55fc6ad
  */
 export const prismaVersion = {
-    client: "7.10.0",
-    engine: "0edf323efd1d98336f3f0a68684b56f689b900d3"
+    client: "7.9.1",
+    engine: "e922089b7d7502aff4249d5da3420f6fa55fc6ad"
 };
 export const NullTypes = {
     DbNull: runtime.NullTypes.DbNull,
@@ -69,6 +69,7 @@ export const AnyNull = runtime.AnyNull;
 export const ModelName = {
     archivos: 'archivos',
     auditoria: 'auditoria',
+    banners_destacados: 'banners_destacados',
     categorias_evento: 'categorias_evento',
     categorias_negocio: 'categorias_negocio',
     categorias_producto: 'categorias_producto',
@@ -102,6 +103,7 @@ export const ModelName = {
     provincias: 'provincias',
     publicidades: 'publicidades',
     marcas: 'marcas',
+    rate_limit: 'rate_limit',
     recomendaciones: 'recomendaciones',
     resenas: 'resenas',
     reservas: 'reservas',
@@ -167,6 +169,18 @@ export const AuditoriaScalarFieldEnum = {
     accion: 'accion',
     registro_id: 'registro_id',
     descripcion: 'descripcion',
+    fecha_creacion: 'fecha_creacion'
+};
+export const Banners_destacadosScalarFieldEnum = {
+    id: 'id',
+    badge: 'badge',
+    titulo: 'titulo',
+    descripcion: 'descripcion',
+    imagen_url: 'imagen_url',
+    enlace: 'enlace',
+    texto_boton: 'texto_boton',
+    orden: 'orden',
+    activo: 'activo',
     fecha_creacion: 'fecha_creacion'
 };
 export const Categorias_eventoScalarFieldEnum = {
@@ -299,6 +313,7 @@ export const EmpresasScalarFieldEnum = {
     id: 'id',
     categoria_id: 'categoria_id',
     nombre: 'nombre',
+    ruc: 'ruc',
     descripcion: 'descripcion',
     logo: 'logo',
     email: 'email',
@@ -311,6 +326,7 @@ export const EmpresasScalarFieldEnum = {
     longitud: 'longitud',
     verificado: 'verificado',
     destacado: 'destacado',
+    estado: 'estado',
     activo: 'activo',
     fecha_creacion: 'fecha_creacion'
 };
@@ -441,6 +457,8 @@ export const PedidosScalarFieldEnum = {
     estado: 'estado',
     total: 'total',
     notas: 'notas',
+    origen: 'origen',
+    token_cliente: 'token_cliente',
     fecha_creacion: 'fecha_creacion',
     fecha_actualizacion: 'fecha_actualizacion'
 };
@@ -528,6 +546,11 @@ export const MarcasScalarFieldEnum = {
     activo: 'activo',
     orden: 'orden',
     fecha_creacion: 'fecha_creacion'
+};
+export const Rate_limitScalarFieldEnum = {
+    clave: 'clave',
+    contador: 'contador',
+    reinicio: 'reinicio'
 };
 export const RecomendacionesScalarFieldEnum = {
     id: 'id',
@@ -660,6 +683,7 @@ export const SucursalesScalarFieldEnum = {
     precio_adultos: 'precio_adultos',
     aforo_maximo: 'aforo_maximo',
     gratuito: 'gratuito',
+    requiere_reserva: 'requiere_reserva',
     activo: 'activo',
     fecha_creacion: 'fecha_creacion'
 };

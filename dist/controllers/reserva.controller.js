@@ -1,6 +1,6 @@
 import { prisma } from '../services/prisma.js';
 import { canGestionarEmpresaConPermiso, canGestionarSucursal, isStaff, sucursalesAsignadasEmpleado } from '../middlewares/auth.js';
-import { permiteReservasPorCedula } from '../services/planes.service.js';
+import { permiteReservas } from '../services/planes.service.js';
 import { crearPedidoDesdeReserva } from './pedido.controller.js';
 const usuarioSelect = {
     id: true,
@@ -112,12 +112,8 @@ export const crearReserva = async (req, res) => {
         if (!(await esRestaurante(sucursalId))) {
             return res.status(400).json({ error: 'Esta sucursal no acepta reservas. Solo los restaurantes permiten reservas de mesa.' });
         }
-        if (req.user?.id) {
-            const usuarioRes = await prisma.usuarios.findUnique({ where: { id: req.user.id }, select: { cedula: true } });
-            const cedulaRes = usuarioRes?.cedula ?? '';
-            if (cedulaRes && !(await permiteReservasPorCedula(cedulaRes))) {
-                return res.status(403).json({ error: 'Esta empresa no ofrece reservas. Disponible solo en el plan Premium o superior.' });
-            }
+        if (!(await permiteReservas(sucursal.empresa_id))) {
+            return res.status(403).json({ error: 'Esta empresa no ofrece reservas. Disponible solo en el plan Premium o superior.' });
         }
         const { fecha_reserva, hora_inicio, mesa_id, mesa_ids, cantidades, cantidad_personas, observaciones, platos, cliente_nombre, cliente_telefono, cliente_correo, sin_mesa } = req.body;
         if (!fecha_reserva) {
@@ -182,9 +178,7 @@ export const crearReservaManual = async (req, res) => {
         if (!sucursal.activo)
             return res.status(400).json({ error: 'La sucursal esta inactiva' });
         if (!isStaff(req)) {
-            const usuarioManual = await prisma.usuarios.findUnique({ where: { id: req.user.id }, select: { cedula: true } });
-            const cedulaManual = usuarioManual?.cedula ?? '';
-            if (cedulaManual && !(await permiteReservasPorCedula(cedulaManual))) {
+            if (!(await permiteReservas(sucursal.empresa_id))) {
                 return res.status(403).json({ error: 'Las reservas solo estan disponibles en el plan Premium o superior. Actualiza tu plan.' });
             }
         }

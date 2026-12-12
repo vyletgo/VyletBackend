@@ -1,17 +1,34 @@
 import { Request, Response } from 'express';
 import { prisma } from '../services/prisma.js';
 import { canGestionarSucursal, isStaff } from '../middlewares/auth.js';
-import { permiteCartillas } from '../services/planes.service.js';
+import { permiteCartillas, permisosPlanPorEmpresa } from '../services/planes.service.js';
 import { generarQRCartilla, verificarQRCartilla } from '../services/qr.service.js';
 import { verificarAccesoSucursal } from './qr.controller.js';
 import { notificarUsuario } from '../services/socket.service.js';
+
+const bloquearSinPlan = async (res: Response, empresaId: number) => {
+  if (await permiteCartillas(empresaId)) return false;
+  res.status(403).json({ error: 'La cartilla de fidelización no está incluida en el plan actual de esta empresa.' });
+  return true;
+};
+
+const bloquearSinPlanAdmin = async (req: Request, res: Response, empresaId: number) => {
+  if (isStaff(req)) return false;
+  return bloquearSinPlan(res, empresaId);
+};
 
 // GET /api/sucursales/:id/cartilla  (público: ver si la sucursal tiene cartilla activa)
 export const verConfig = async (req: Request, res: Response) => {
   try {
     const sucursalId = Number(req.params.id);
-    const config = await prisma.cartilla_config.findUnique({ where: { sucursal_id: sucursalId } });
+    const config = await prisma.cartilla_config.findUnique({
+      where: { sucursal_id: sucursalId },
+      include: { sucursales: { select: { empresa_id: true } } }
+    });
     if (!config || !config.activo) return res.status(404).json({ error: 'Esta sucursal no tiene cartilla de fidelización' });
+    if (!(await permiteCartillas(config.sucursales.empresa_id))) {
+      return res.status(404).json({ error: 'Esta sucursal no tiene cartilla de fidelización' });
+    }
     res.json({ id: config.id, titulo: config.titulo, descripcion: config.descripcion, sellos_requeridos: config.sellos_requeridos, premio: config.premio });
   } catch (error) {
     console.error('Error viendo cartilla:', error);
@@ -26,6 +43,7 @@ export const adminVer = async (req: Request, res: Response) => {
     const sucursal = await prisma.sucursales.findUnique({ where: { id: sucursalId }, select: { id: true, empresa_id: true } });
     if (!sucursal) return res.status(404).json({ error: 'Sucursal no encontrada' });
     if (!(await canGestionarSucursal(req, sucursal))) return res.status(403).json({ error: 'No puedes gestionar esta sucursal' });
+    if (await bloquearSinPlanAdmin(req, res, sucursal.empresa_id)) return;
 
     const config = await prisma.cartilla_config.findUnique({
       where: { sucursal_id: sucursalId },
@@ -92,6 +110,9 @@ export const adminSellos = async (req: Request, res: Response) => {
   try {
     const sucursalId = Number(req.params.id);
     if (!(await verificarAccesoSucursal(req.user.id, sucursalId))) return res.status(403).json({ error: 'No tienes acceso a esta sucursal' });
+    const sucursal = await prisma.sucursales.findUnique({ where: { id: sucursalId }, select: { empresa_id: true } });
+    if (!sucursal) return res.status(404).json({ error: 'Sucursal no encontrada' });
+    if (await bloquearSinPlanAdmin(req, res, sucursal.empresa_id)) return;
 
     const config = await prisma.cartilla_config.findUnique({ where: { sucursal_id: sucursalId } });
     if (!config) return res.json([]);
@@ -118,12 +139,13 @@ export const misCartillas = async (req: Request, res: Response) => {
       where: { usuario_id: req.user.id },
       include: {
         cartilla_config: {
-          include: { sucursales: { select: { id: true, nombre: true, imagen_principal: true, empresas: { select: { nombre: true } } } } },
+          include: { sucursales: { select: { id: true, nombre: true, imagen_principal: true, empresa_id: true, empresas: { select: { nombre: true } } } } },
         },
       },
       orderBy: { fecha_creacion: 'desc' },
     });
-    res.json(cartillas);
+    const permisos = await permisosPlanPorEmpresa(cartillas.map((c) => c.cartilla_config.sucursales.empresa_id));
+    res.json(cartillas.filter((c) => permisos.get(c.cartilla_config.sucursales.empresa_id)?.cartillas));
   } catch (error) {
     console.error('Error listando mis cartillas:', error);
     res.status(500).json({ error: 'Error al listar cartillas' });
@@ -134,8 +156,12 @@ export const misCartillas = async (req: Request, res: Response) => {
 export const unirse = async (req: Request, res: Response) => {
   try {
     const sucursalId = Number(req.params.id);
-    const config = await prisma.cartilla_config.findUnique({ where: { sucursal_id: sucursalId } });
+    const config = await prisma.cartilla_config.findUnique({
+      where: { sucursal_id: sucursalId },
+      include: { sucursales: { select: { empresa_id: true } } }
+    });
     if (!config || !config.activo) return res.status(404).json({ error: 'Esta sucursal no tiene cartilla activa' });
+    if (await bloquearSinPlan(res, config.sucursales.empresa_id)) return;
 
     let cartilla = await prisma.cartilla_cliente.findFirst({
       where: { config_id: config.id, usuario_id: req.user.id, estado: 'activa' },
@@ -160,10 +186,11 @@ export const generarQR = async (req: Request, res: Response) => {
     const cartillaId = Number(req.params.id);
     const cartilla = await prisma.cartilla_cliente.findUnique({
       where: { id: cartillaId },
-      include: { cartilla_config: { include: { sucursales: { select: { id: true, nombre: true } } } } },
+      include: { cartilla_config: { include: { sucursales: { select: { id: true, nombre: true, empresa_id: true } } } } },
     });
     if (!cartilla) return res.status(404).json({ error: 'Cartilla no encontrada' });
     if (cartilla.usuario_id !== req.user.id) return res.status(403).json({ error: 'No autorizado' });
+    if (await bloquearSinPlan(res, cartilla.cartilla_config.sucursales.empresa_id)) return;
     if (cartilla.estado !== 'activa') return res.status(400).json({ error: 'Cartilla ya completada' });
     if (!cartilla.cartilla_config.activo) return res.status(400).json({ error: 'Cartilla desactivada por el negocio' });
 
@@ -195,11 +222,12 @@ export const verificarQR = async (req: Request, res: Response) => {
     const cartilla = await prisma.cartilla_cliente.findUnique({
       where: { id: payload.cid },
       include: {
-        cartilla_config: { include: { sucursales: { select: { id: true, nombre: true } } } },
+        cartilla_config: { include: { sucursales: { select: { id: true, nombre: true, empresa_id: true } } } },
         usuarios: { select: { id: true, nombres: true, apellidos: true, correo: true, cedula: true } },
       },
     });
     if (!cartilla || cartilla.usuario_id !== payload.uid) return res.status(404).json({ error: 'Cartilla no encontrada' });
+    if (await bloquearSinPlanAdmin(req, res, cartilla.cartilla_config.sucursales.empresa_id)) return;
     if (cartilla.estado === 'canjeada') return res.status(400).json({ error: 'Premio ya entregado' });
     if (cartilla.estado !== 'activa') return res.status(400).json({ error: 'Cartilla ya completada' });
 
@@ -232,9 +260,10 @@ export const confirmarSello = async (req: Request, res: Response) => {
 
     const cartilla = await prisma.cartilla_cliente.findUnique({
       where: { id: cartillaId },
-      include: { cartilla_config: { include: { sucursales: { select: { id: true, nombre: true } } } } },
+      include: { cartilla_config: { include: { sucursales: { select: { id: true, nombre: true, empresa_id: true } } } } },
     });
     if (!cartilla) return res.status(404).json({ error: 'Cartilla no encontrada' });
+    if (await bloquearSinPlanAdmin(req, res, cartilla.cartilla_config.sucursales.empresa_id)) return;
     if (cartilla.estado !== 'activa') return res.status(400).json({ error: 'Cartilla ya completada' });
 
     const sucursalId = cartilla.cartilla_config.sucursales.id;
@@ -286,6 +315,9 @@ export const adminCartillas = async (req: Request, res: Response) => {
   try {
     const sucursalId = Number(req.params.id);
     if (!(await verificarAccesoSucursal(req.user.id, sucursalId))) return res.status(403).json({ error: 'No tienes acceso a esta sucursal' });
+    const sucursal = await prisma.sucursales.findUnique({ where: { id: sucursalId }, select: { empresa_id: true } });
+    if (!sucursal) return res.status(404).json({ error: 'Sucursal no encontrada' });
+    if (await bloquearSinPlanAdmin(req, res, sucursal.empresa_id)) return;
 
     const config = await prisma.cartilla_config.findUnique({ where: { sucursal_id: sucursalId } });
     if (!config) return res.json([]);
@@ -322,9 +354,10 @@ export const entregarPremio = async (req: Request, res: Response) => {
     const cartillaId = Number(req.params.id);
     const cartilla = await prisma.cartilla_cliente.findUnique({
       where: { id: cartillaId },
-      include: { cartilla_config: { include: { sucursales: { select: { id: true, nombre: true } } } } },
+      include: { cartilla_config: { include: { sucursales: { select: { id: true, nombre: true, empresa_id: true } } } } },
     });
     if (!cartilla) return res.status(404).json({ error: 'Cartilla no encontrada' });
+    if (await bloquearSinPlanAdmin(req, res, cartilla.cartilla_config.sucursales.empresa_id)) return;
     if (cartilla.estado !== 'completada') return res.status(400).json({ error: 'Solo se puede entregar el premio de una cartilla completada' });
 
     const sucursalId = cartilla.cartilla_config.sucursales.id;

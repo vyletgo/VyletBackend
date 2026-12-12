@@ -1,6 +1,6 @@
 import { prisma } from '../services/prisma.js';
 import { canGestionarSucursal, isStaff } from '../middlewares/auth.js';
-import { permiteReservasPorCedula } from '../services/planes.service.js';
+import { permiteReservas } from '../services/planes.service.js';
 import { notificarUsuario } from '../services/socket.service.js';
 const estadosValidos = ['pendiente', 'confirmada', 'cancelada', 'completada'];
 const estadosOcupan = { notIn: ['cancelada'] };
@@ -271,9 +271,7 @@ export const crearReservaHabitacion = async (req, res) => {
         const sucursalHab = await prisma.sucursales.findUnique({ where: { id: h.sucursal_id }, select: { empresa_id: true, horario: true } });
         if (!sucursalHab)
             return res.status(404).json({ error: 'Sucursal no encontrada' });
-        const usuarioHab = await prisma.usuarios.findUnique({ where: { id: req.user.id }, select: { cedula: true } });
-        const cedulaHab = usuarioHab?.cedula ?? '';
-        if (cedulaHab && !(await permiteReservasPorCedula(cedulaHab))) {
+        if (!(await permiteReservas(sucursalHab.empresa_id))) {
             return res.status(403).json({ error: 'Las reservas solo estan disponibles en el plan Premium o superior. Actualiza tu plan.' });
         }
         const { fecha_entrada, fecha_salida, personas, cantidad } = req.body ?? {};
@@ -348,9 +346,7 @@ export const crearReservaHabitacionMulti = async (req, res) => {
             return res.status(404).json({ error: 'Sucursal no encontrada' });
         if (!(await esHospedaje(sucursalId)))
             return res.status(404).json({ error: 'Habitaciones no disponibles para este negocio' });
-        const usuarioMulti = await prisma.usuarios.findUnique({ where: { id: req.user.id }, select: { cedula: true } });
-        const cedulaMulti = usuarioMulti?.cedula ?? '';
-        if (cedulaMulti && !(await permiteReservasPorCedula(cedulaMulti))) {
+        if (!(await permiteReservas(sucursal.empresa_id))) {
             return res.status(403).json({ error: 'Las reservas solo estan disponibles en el plan Premium o superior. Actualiza tu plan.' });
         }
         const { habitacion_ids, fecha_entrada, fecha_salida, personas, cantidades } = req.body ?? {};
@@ -473,9 +469,7 @@ export const crearReservaManual = async (req, res) => {
             return res.status(403).json({ error: 'No puedes gestionar habitaciones de esta sucursal' });
         }
         if (!isStaff(req)) {
-            const usuarioManual = await prisma.usuarios.findUnique({ where: { id: req.user.id }, select: { cedula: true } });
-            const cedulaManual = usuarioManual?.cedula ?? '';
-            if (cedulaManual && !(await permiteReservasPorCedula(cedulaManual))) {
+            if (!(await permiteReservas(sucursal.empresa_id))) {
                 return res.status(403).json({ error: 'Las reservas solo estan disponibles en el plan Premium o superior. Actualiza tu plan.' });
             }
         }

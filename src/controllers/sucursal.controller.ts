@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { prisma } from '../services/prisma.js';
 import { canGestionarEmpresa, canGestionarSucursal, isStaff } from '../middlewares/auth.js';
-import { limiteSucursales, suscripcionActiva, empresaTieneReservas } from '../services/planes.service.js';
+import { limiteSucursales, suscripcionActiva, permisosPlanEmpresa, permisosPlanPorEmpresa } from '../services/planes.service.js';
 
 // GET /api/sucursales/turisticas  (público: sucursales de empresas categoría "Lugar Turistico")
 export const listarTuristicas = async (req: Request, res: Response) => {
@@ -18,7 +18,16 @@ export const listarTuristicas = async (req: Request, res: Response) => {
         _count: { select: { resenas: true } }
       }
     });
-    res.json(sucursales);
+    const permisos = await permisosPlanPorEmpresa(sucursales.map((s) => s.empresa_id));
+    res.json(sucursales.map((s) => {
+      const p = permisos.get(s.empresa_id);
+      return {
+        ...s,
+        reservas_habilitadas: p?.reservas ?? false,
+        permite_cupones: p?.cupones ?? false,
+        permite_cartillas: p?.cartillas ?? false,
+      };
+    }));
   } catch (error) {
     console.error('Error listando lugares turísticos:', error);
     res.status(500).json({ error: 'Error al listar lugares turísticos' });
@@ -50,10 +59,17 @@ export const listarPublicas = async (req: Request, res: Response) => {
         _count: { select: { resenas: true } }
       }
     });
-    const mapped = sucursales.map(s => ({
-      ...s,
-      categorias_negocio: s.empresas?.categorias_negocio,
-    }));
+    const permisos = await permisosPlanPorEmpresa(sucursales.map((s) => s.empresa_id));
+    const mapped = sucursales.map(s => {
+      const p = permisos.get(s.empresa_id);
+      return {
+        ...s,
+        categorias_negocio: s.empresas?.categorias_negocio,
+        reservas_habilitadas: p?.reservas ?? false,
+        permite_cupones: p?.cupones ?? false,
+        permite_cartillas: p?.cartillas ?? false,
+      };
+    });
     res.json(mapped);
   } catch (error) {
     console.error('Error listando sucursales públicas:', error);
@@ -79,15 +95,20 @@ export const listByEmpresa = async (req: Request, res: Response) => {
         sucursal_imagenes: { orderBy: { orden: 'asc' } }
       }
     });
-    const reservasHabilitadas = await empresaTieneReservas(empresaId);
-    const sucursalesConReservas = sucursales.map(s => ({ ...s, reservas_habilitadas: reservasHabilitadas }));
+    const permisos = await permisosPlanEmpresa(empresaId);
+    const sucursalesConPermisos = sucursales.map(s => ({
+      ...s,
+      reservas_habilitadas: permisos.reservas,
+      permite_cupones: permisos.cupones,
+      permite_cartillas: permisos.cartillas,
+    }));
     if (req.user) {
       const conGestion = await Promise.all(
-        sucursalesConReservas.map(async (s) => ({ ...s, puedoGestionar: await canGestionarSucursal(req, s) }))
+        sucursalesConPermisos.map(async (s) => ({ ...s, puedoGestionar: await canGestionarSucursal(req, s) }))
       );
       return res.json(conGestion);
     }
-    res.json(sucursalesConReservas);
+    res.json(sucursalesConPermisos);
   } catch (error) {
     console.error('Error listando sucursales:', error);
     res.status(500).json({ error: 'Error al listar sucursales' });
@@ -152,12 +173,20 @@ export const getById = async (req: Request, res: Response) => {
       }
     });
     if (!sucursal) return res.status(404).json({ error: 'Sucursal no encontrada' });
-    const reservasHabilitadas = await empresaTieneReservas(sucursal.empresa_id);
-    const cartillaActiva = await prisma.cartilla_config.findFirst({
-      where: { sucursal_id: id, activo: true },
-      select: { id: true }
-    });
-    const resultado: any = { ...sucursal, reservas_habilitadas: reservasHabilitadas, cartilla_activa: !!cartillaActiva };
+    const permisos = await permisosPlanEmpresa(sucursal.empresa_id);
+    const cartillaActiva = permisos.cartillas
+      ? await prisma.cartilla_config.findFirst({
+          where: { sucursal_id: id, activo: true },
+          select: { id: true }
+        })
+      : null;
+    const resultado: any = {
+      ...sucursal,
+      reservas_habilitadas: permisos.reservas,
+      permite_cupones: permisos.cupones,
+      permite_cartillas: permisos.cartillas,
+      cartilla_activa: !!cartillaActiva,
+    };
     if (req.user) {
       resultado.puedoGestionar = await canGestionarSucursal(req, sucursal);
     }

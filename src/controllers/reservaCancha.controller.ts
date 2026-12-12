@@ -2,6 +2,8 @@ import { Request, Response } from 'express';
 import { prisma } from '../services/prisma.js';
 import { verificarAccesoSucursal } from '../services/acceso.service.js';
 import { notificarUsuario, enviarWhatsApp } from '../services/socket.service.js';
+import { isStaff } from '../middlewares/auth.js';
+import { permiteReservas } from '../services/planes.service.js';
 
 // Postgres `time` se mapea a un Date anclado en UTC: 1970-01-01T18:00:00Z significa 18:00.
 // Por eso las horas se construyen y se leen siempre con UTC (independiente de la zona del servidor).
@@ -145,6 +147,15 @@ export const reservar = async (req: Request, res: Response) => {
     });
     if (!cancha) return res.status(404).json({ error: 'Cancha no encontrada o inactiva' });
 
+    const sucursalPlan = await prisma.sucursales.findUnique({
+      where: { id: sucursalId },
+      select: { empresa_id: true }
+    });
+    if (!sucursalPlan) return res.status(404).json({ error: 'Sucursal no encontrada' });
+    if (!(await permiteReservas(sucursalPlan.empresa_id))) {
+      return res.status(403).json({ error: 'Las reservas no están incluidas en el plan actual de esta empresa.' });
+    }
+
     const fechaDate = new Date(fecha);
     if (isNaN(fechaDate.getTime())) return res.status(400).json({ error: 'fecha inválida' });
 
@@ -239,6 +250,9 @@ export const crearManualReservaCancha = async (req: Request, res: Response) => {
     if (!sucursal) return res.status(404).json({ error: 'Sucursal no encontrada' });
     if (!(await verificarAccesoSucursal(req.user.id, sucursalId))) {
       return res.status(403).json({ error: 'No tienes acceso a esta sucursal' });
+    }
+    if (!isStaff(req) && !(await permiteReservas(sucursal.empresa_id))) {
+      return res.status(403).json({ error: 'Las reservas no están incluidas en el plan actual de esta empresa.' });
     }
 
     const { cancha_id, fecha, hora_inicio, duracion_horas, cantidad_jugadores, observaciones, cliente_nombre, cliente_telefono, cliente_correo } = req.body;

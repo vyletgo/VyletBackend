@@ -4,7 +4,6 @@ import helmet from 'helmet';
 import dotenv from 'dotenv';
 import http from 'http';
 import routes from './routes/index.js';
-import { authenticate } from './middlewares/auth.js';
 import { initSocket } from './services/socket.service.js';
 import { iniciarCronLimpieza } from './services/cron.service.js';
 dotenv.config();
@@ -46,15 +45,19 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 // Rutas
 app.use('/api', routes);
-// Ruta de prueba pública
-app.get('/ping', (req, res) => {
-    res.json({ message: 'pong', timestamp: new Date().toISOString() });
+// Cualquier otra ruta → 404 en JSON (sin HTML ni detalles internos)
+app.use((req, res) => {
+    res.status(404).json({ error: 'Ruta no encontrada' });
 });
-// Ruta protegida de prueba (requiere token)
-app.get('/api/protected', authenticate, (req, res) => {
-    const user = req.user;
-    const { clave: _clave, ...userSafe } = user;
-    res.json({ message: 'Acceso autorizado con token', user: userSafe });
+app.use((err, _req, res, next) => {
+    if (res.headersSent)
+        return next(err);
+    const estado = err.status ?? err.statusCode ?? 500;
+    if (estado >= 500)
+        console.error('❌ Error no controlado:', err);
+    res.status(estado).json({
+        error: estado >= 500 ? 'Error interno del servidor' : err.message,
+    });
 });
 // Crear servidor HTTP y WebSocket
 const server = http.createServer(app);
@@ -73,7 +76,10 @@ server.on('error', (err) => {
 });
 process.on('unhandledRejection', (reason) => {
     console.error('❌ Unhandled Rejection:', reason);
+    // Salir para que el process manager (pm2/systemd/ Fly) reinicie con estado limpio
+    process.exit(1);
 });
 process.on('uncaughtException', (err) => {
     console.error('❌ Uncaught Exception:', err);
+    process.exit(1);
 });

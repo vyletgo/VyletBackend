@@ -5,6 +5,28 @@ const includeEvento = {
     evento_etiquetas: { select: { etiquetas: { select: { id: true, nombre: true } } } },
     _count: { select: { evento_imagenes: true } }
 };
+const includeEventoAdmin = {
+    ...includeEvento,
+    evento_imagenes: { orderBy: { id: 'asc' } }
+};
+const MAX_IMAGENES_EVENTO = 5;
+const ventanaPublicacion = () => {
+    const ahora = new Date();
+    return {
+        AND: [
+            { OR: [{ banner_fecha_inicio: null }, { banner_fecha_inicio: { lte: ahora } }] },
+            { OR: [{ banner_fecha_fin: null }, { banner_fecha_fin: { gte: ahora } }] },
+        ],
+    };
+};
+const parseImagenes = (v) => {
+    if (!Array.isArray(v))
+        return undefined;
+    return v
+        .filter((img) => typeof img === 'string' && img.trim() !== '')
+        .map((img) => img.trim())
+        .slice(0, MAX_IMAGENES_EVENTO);
+};
 const parseFecha = (v) => (v === undefined || v === null || v === '' ? undefined : new Date(String(v)));
 const parseDecimal = (v) => (v === undefined || v === null || v === '' ? undefined : Number(v));
 const parseBool = (v) => (typeof v === 'boolean' ? v : undefined);
@@ -35,9 +57,9 @@ const buildData = (body) => {
     if (body.banner_principal !== undefined)
         data.banner_principal = parseBool(body.banner_principal);
     if (body.banner_fecha_inicio !== undefined)
-        data.banner_fecha_inicio = parseFecha(body.banner_fecha_inicio);
+        data.banner_fecha_inicio = body.banner_fecha_inicio === '' || body.banner_fecha_inicio === null ? null : parseFecha(body.banner_fecha_inicio);
     if (body.banner_fecha_fin !== undefined)
-        data.banner_fecha_fin = parseFecha(body.banner_fecha_fin);
+        data.banner_fecha_fin = body.banner_fecha_fin === '' || body.banner_fecha_fin === null ? null : parseFecha(body.banner_fecha_fin);
     if (body.activo !== undefined)
         data.activo = parseBool(body.activo);
     return data;
@@ -46,7 +68,7 @@ const buildData = (body) => {
 export const listPublic = async (req, res) => {
     try {
         const { ciudad_id, categoria_evento_id, q, destacado } = req.query;
-        const where = { activo: true };
+        const where = { activo: true, ...ventanaPublicacion() };
         if (ciudad_id)
             where.ciudad_id = Number(ciudad_id);
         if (categoria_evento_id)
@@ -70,16 +92,11 @@ export const listPublic = async (req, res) => {
 // GET /api/eventos/banner (público: eventos para el carousel principal)
 export const listBanner = async (req, res) => {
     try {
-        const ahora = new Date();
         const eventos = await prisma.eventos.findMany({
             where: {
                 activo: true,
                 banner_principal: true,
-                banner_fecha_inicio: { not: null, lte: ahora },
-                OR: [
-                    { banner_fecha_fin: null },
-                    { banner_fecha_fin: { gte: ahora } },
-                ],
+                ...ventanaPublicacion(),
             },
             orderBy: { banner_fecha_inicio: 'asc' },
             take: 5,
@@ -97,7 +114,7 @@ export const getById = async (req, res) => {
     try {
         const id = Number(req.params.id);
         const evento = await prisma.eventos.findFirst({
-            where: { id, activo: true },
+            where: { id, activo: true, ...ventanaPublicacion() },
             include: { ...includeEvento, evento_imagenes: true }
         });
         if (!evento)
@@ -114,7 +131,7 @@ export const adminList = async (req, res) => {
     try {
         const eventos = await prisma.eventos.findMany({
             orderBy: { fecha_inicio: 'desc' },
-            include: includeEvento
+            include: includeEventoAdmin
         });
         res.json(eventos);
     }
@@ -126,11 +143,12 @@ export const adminList = async (req, res) => {
 // POST /api/admin/eventos
 export const adminCreate = async (req, res) => {
     try {
-        const { etiqueta_ids, ...bodyData } = req.body;
+        const { etiqueta_ids, imagenes, ...bodyData } = req.body;
         const data = buildData(bodyData);
         if (!data.nombre || !data.ciudad_id || !data.fecha_inicio) {
             return res.status(400).json({ error: 'nombre, ciudad_id y fecha_inicio son requeridos' });
         }
+        const galeria = parseImagenes(imagenes) ?? [];
         const evento = await prisma.eventos.create({
             data: {
                 ...data,
@@ -139,8 +157,13 @@ export const adminCreate = async (req, res) => {
                         create: etiqueta_ids.map((etiqueta_id) => ({ etiqueta_id })),
                     },
                 } : {}),
+                ...(galeria.length > 0 ? {
+                    evento_imagenes: {
+                        create: galeria.map((imagen) => ({ imagen, principal: false })),
+                    },
+                } : {}),
             },
-            include: includeEvento,
+            include: includeEventoAdmin,
         });
         res.status(201).json(evento);
     }
@@ -156,7 +179,7 @@ export const adminUpdate = async (req, res) => {
         const existe = await prisma.eventos.findUnique({ where: { id } });
         if (!existe)
             return res.status(404).json({ error: 'Evento no encontrado' });
-        const { etiqueta_ids, ...bodyData } = req.body;
+        const { etiqueta_ids, imagenes, ...bodyData } = req.body;
         const data = buildData(bodyData);
         // Si se envían etiquetas, eliminar las anteriores y crear las nuevas
         if (Array.isArray(etiqueta_ids)) {
@@ -167,7 +190,16 @@ export const adminUpdate = async (req, res) => {
                 });
             }
         }
-        const evento = await prisma.eventos.update({ where: { id }, data, include: includeEvento });
+        const galeria = parseImagenes(imagenes);
+        if (galeria) {
+            await prisma.evento_imagenes.deleteMany({ where: { evento_id: id } });
+            if (galeria.length > 0) {
+                await prisma.evento_imagenes.createMany({
+                    data: galeria.map((imagen) => ({ evento_id: id, imagen, principal: false })),
+                });
+            }
+        }
+        const evento = await prisma.eventos.update({ where: { id }, data, include: includeEventoAdmin });
         res.json(evento);
     }
     catch (error) {

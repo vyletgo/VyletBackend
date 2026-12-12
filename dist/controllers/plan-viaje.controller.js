@@ -110,7 +110,7 @@ export const listarSucursalesDisponibles = async (req, res) => {
         const q = String(req.query.q ?? '').trim().toLowerCase();
         const where = {
             activo: true,
-            empresas: { activo: true }
+            empresas: { activo: true, estado: 'aprobada' }
         };
         if (q) {
             where.OR = [

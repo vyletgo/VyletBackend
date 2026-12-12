@@ -1,13 +1,13 @@
 import { prisma } from '../services/prisma.js';
 import { canGestionarEmpresa, canGestionarSucursal, isStaff } from '../middlewares/auth.js';
-import { limiteSucursalesPorCedula, suscripcionActivaPorCedula, empresaTieneReservas } from '../services/planes.service.js';
+import { limiteSucursales, suscripcionActiva, permisosPlanEmpresa, permisosPlanPorEmpresa } from '../services/planes.service.js';
 // GET /api/sucursales/turisticas  (público: sucursales de empresas categoría "Lugar Turistico")
 export const listarTuristicas = async (req, res) => {
     try {
         const sucursales = await prisma.sucursales.findMany({
             where: {
                 activo: true,
-                empresas: { activo: true, categorias_negocio: { nombre: 'Lugar Turistico' } }
+                empresas: { activo: true, estado: 'aprobada', categorias_negocio: { nombre: 'Lugar Turistico' } }
             },
             orderBy: { fecha_creacion: 'desc' },
             include: {
@@ -16,7 +16,16 @@ export const listarTuristicas = async (req, res) => {
                 _count: { select: { resenas: true } }
             }
         });
-        res.json(sucursales);
+        const permisos = await permisosPlanPorEmpresa(sucursales.map((s) => s.empresa_id));
+        res.json(sucursales.map((s) => {
+            const p = permisos.get(s.empresa_id);
+            return {
+                ...s,
+                reservas_habilitadas: p?.reservas ?? false,
+                permite_cupones: p?.cupones ?? false,
+                permite_cartillas: p?.cartillas ?? false,
+            };
+        }));
     }
     catch (error) {
         console.error('Error listando lugares turísticos:', error);
@@ -27,23 +36,38 @@ export const listarTuristicas = async (req, res) => {
 export const listarPublicas = async (req, res) => {
     try {
         const sucursales = await prisma.sucursales.findMany({
-            where: { activo: true, empresas: { activo: true } },
+            where: { activo: true, empresas: { activo: true, estado: 'aprobada' } },
             orderBy: { fecha_creacion: 'desc' },
             include: {
                 ciudades: { select: { id: true, nombre: true } },
                 empresas: {
                     select: {
                         id: true, nombre: true, logo: true, verificado: true, destacado: true,
-                        categorias_negocio: { select: { id: true, nombre: true } }
+                        categorias_negocio: {
+                            select: {
+                                id: true,
+                                nombre: true,
+                                permite_habitaciones: true,
+                                permite_canchas: true,
+                                permite_mesas: true
+                            }
+                        }
                     }
                 },
                 _count: { select: { resenas: true } }
             }
         });
-        const mapped = sucursales.map(s => ({
-            ...s,
-            categorias_negocio: s.empresas?.categorias_negocio,
-        }));
+        const permisos = await permisosPlanPorEmpresa(sucursales.map((s) => s.empresa_id));
+        const mapped = sucursales.map(s => {
+            const p = permisos.get(s.empresa_id);
+            return {
+                ...s,
+                categorias_negocio: s.empresas?.categorias_negocio,
+                reservas_habilitadas: p?.reservas ?? false,
+                permite_cupones: p?.cupones ?? false,
+                permite_cartillas: p?.cartillas ?? false,
+            };
+        });
         res.json(mapped);
     }
     catch (error) {
@@ -55,21 +79,32 @@ export const listarPublicas = async (req, res) => {
 export const listByEmpresa = async (req, res) => {
     try {
         const empresaId = Number(req.params.empresaId);
-        const empresa = await prisma.empresas.findFirst({ where: { id: empresaId, activo: true } });
+        const puedeGestionar = req.user ? await canGestionarEmpresa(req, empresaId) : false;
+        const empresa = await prisma.empresas.findFirst({
+            where: { id: empresaId, activo: true, ...(puedeGestionar ? {} : { estado: 'aprobada' }) }
+        });
         if (!empresa)
             return res.status(404).json({ error: 'Empresa no encontrada' });
         const sucursales = await prisma.sucursales.findMany({
             where: { empresa_id: empresaId, activo: true },
             orderBy: { fecha_creacion: 'desc' },
-            include: { ciudades: true }
+            include: {
+                ciudades: true,
+                sucursal_imagenes: { orderBy: { orden: 'asc' } }
+            }
         });
-        const reservasHabilitadas = await empresaTieneReservas(empresaId);
-        const sucursalesConReservas = sucursales.map(s => ({ ...s, reservas_habilitadas: reservasHabilitadas }));
+        const permisos = await permisosPlanEmpresa(empresaId);
+        const sucursalesConPermisos = sucursales.map(s => ({
+            ...s,
+            reservas_habilitadas: permisos.reservas,
+            permite_cupones: permisos.cupones,
+            permite_cartillas: permisos.cartillas,
+        }));
         if (req.user) {
-            const conGestion = await Promise.all(sucursalesConReservas.map(async (s) => ({ ...s, puedoGestionar: await canGestionarSucursal(req, s) })));
+            const conGestion = await Promise.all(sucursalesConPermisos.map(async (s) => ({ ...s, puedoGestionar: await canGestionarSucursal(req, s) })));
             return res.json(conGestion);
         }
-        res.json(sucursalesConReservas);
+        res.json(sucursalesConPermisos);
     }
     catch (error) {
         console.error('Error listando sucursales:', error);
@@ -133,12 +168,20 @@ export const getById = async (req, res) => {
         });
         if (!sucursal)
             return res.status(404).json({ error: 'Sucursal no encontrada' });
-        const reservasHabilitadas = await empresaTieneReservas(sucursal.empresa_id);
-        const cartillaActiva = await prisma.cartilla_config.findFirst({
-            where: { sucursal_id: id, activo: true },
-            select: { id: true }
-        });
-        const resultado = { ...sucursal, reservas_habilitadas: reservasHabilitadas, cartilla_activa: !!cartillaActiva };
+        const permisos = await permisosPlanEmpresa(sucursal.empresa_id);
+        const cartillaActiva = permisos.cartillas
+            ? await prisma.cartilla_config.findFirst({
+                where: { sucursal_id: id, activo: true },
+                select: { id: true }
+            })
+            : null;
+        const resultado = {
+            ...sucursal,
+            reservas_habilitadas: permisos.reservas,
+            permite_cupones: permisos.cupones,
+            permite_cartillas: permisos.cartillas,
+            cartilla_activa: !!cartillaActiva,
+        };
         if (req.user) {
             resultado.puedoGestionar = await canGestionarSucursal(req, sucursal);
         }
@@ -159,28 +202,21 @@ export const create = async (req, res) => {
         if (!(await canGestionarEmpresa(req, empresaId))) {
             return res.status(403).json({ error: 'No puedes gestionar esta empresa' });
         }
-        // Límite del plan: cantidad de sucursales según la suscripción activa del usuario por cédula
+        // Límite del plan: cantidad de sucursales que permite el plan de ESTA empresa
         if (!isStaff(req)) {
-            const usuario = await prisma.usuarios.findUnique({
-                where: { id: req.user.id },
-                select: { cedula: true }
-            });
-            const cedula = usuario?.cedula ?? '';
-            if (cedula) {
-                const limite = await limiteSucursalesPorCedula(cedula);
-                if (limite !== null) {
-                    const count = await prisma.sucursales.count({ where: { empresa_id: empresaId, activo: true } });
-                    if (count >= limite) {
-                        const sub = await suscripcionActivaPorCedula(cedula);
-                        const plan = sub?.planes?.nombre ?? 'Gratis';
-                        return res.status(403).json({
-                            error: `Tu plan ${plan} permite hasta ${limite} sucursal(es). Mejora de plan para agregar más.`
-                        });
-                    }
+            const limite = await limiteSucursales(empresaId);
+            if (limite !== null) {
+                const count = await prisma.sucursales.count({ where: { empresa_id: empresaId, activo: true } });
+                if (count >= limite) {
+                    const plan = await suscripcionActiva(empresaId);
+                    const nombrePlan = plan?.planes?.nombre ?? 'Gratis';
+                    return res.status(403).json({
+                        error: `El plan ${nombrePlan} de esta empresa permite hasta ${limite} sucursal(es). Mejora de plan para agregar más.`
+                    });
                 }
             }
         }
-        const { ciudad_id, nombre, descripcion, direccion, telefono, whatsapp, facebook, instagram, tiktok, sitio_web, imagen_principal, latitud, longitud, horario, precio_ninos, precio_adultos, aforo_maximo, gratuito } = req.body;
+        const { ciudad_id, nombre, descripcion, direccion, telefono, whatsapp, facebook, instagram, tiktok, sitio_web, imagen_principal, latitud, longitud, horario, precio_ninos, precio_adultos, aforo_maximo, gratuito, requiere_reserva } = req.body;
         if (!ciudad_id || !nombre || !direccion) {
             return res.status(400).json({ error: 'ciudad_id, nombre y direccion son requeridos' });
         }
@@ -204,7 +240,12 @@ export const create = async (req, res) => {
                 precio_ninos: precio_ninos !== undefined && precio_ninos !== '' ? Number(precio_ninos) : undefined,
                 precio_adultos: precio_adultos !== undefined && precio_adultos !== '' ? Number(precio_adultos) : undefined,
                 aforo_maximo: aforo_maximo !== undefined && aforo_maximo !== '' ? Number(aforo_maximo) : undefined,
-                gratuito: gratuito !== undefined ? Boolean(gratuito) : undefined
+                gratuito: gratuito !== undefined ? Boolean(gratuito) : undefined,
+                requiere_reserva: requiere_reserva !== undefined
+                    ? Boolean(requiere_reserva)
+                    : gratuito === true
+                        ? false
+                        : undefined
             }
         });
         res.status(201).json(sucursal);
@@ -240,8 +281,13 @@ export const update = async (req, res) => {
             data.precio_adultos = req.body.precio_adultos === '' ? null : Number(req.body.precio_adultos);
         if (req.body.aforo_maximo !== undefined)
             data.aforo_maximo = req.body.aforo_maximo === '' ? null : Number(req.body.aforo_maximo);
-        if (req.body.gratuito !== undefined)
-            data.gratuito = Boolean(req.body.gratuito);
+        const gratuito = req.body.gratuito !== undefined ? Boolean(req.body.gratuito) : undefined;
+        if (gratuito !== undefined)
+            data.gratuito = gratuito;
+        if (req.body.requiere_reserva !== undefined)
+            data.requiere_reserva = Boolean(req.body.requiere_reserva);
+        else if (gratuito === true)
+            data.requiere_reserva = false;
         const updated = await prisma.sucursales.update({ where: { id: sucursal.id }, data });
         res.json(updated);
     }
